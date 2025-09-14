@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  # Redis for service registry and caching
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - jubal-network
+
+  # Jubal Core - Orchestrator
+  jubal-core:
+    build:
+      context: ./core
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=sqlite:///./data/jubal.db
+      - DEBUG=true
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - redis
+    networks:
+      - jubal-network
+    restart: unless-stopped
+
+  # Recall Service (when ready)
+  # recall:
+  #   build:
+  #     context: ../recall
+  #     dockerfile: Dockerfile
+  #   ports:
+  #     - "8001:8001"
+  #   environment:
+  #     - ASSEMBLYAI_KEY=${ASSEMBLYAI_KEY}
+  #     - JUBAL_CORE_URL=http://jubal-core:8000
+  #   networks:
+  #     - jubal-network
+  #   depends_on:
+  #     - jubal-core
+
+  # Grok Service (when ready)
+  # grok:
+  #   build:
+  #     context: ../grok
+  #     dockerfile: Dockerfile
+  #   ports:
+  #     - "8002:8002"
+  #   environment:
+  #     - JUBAL_CORE_URL=http://jubal-core:8000
+  #   networks:
+  #     - jubal-network
+  #   depends_on:
+  #     - jubal-core
+
+networks:
+  jubal-network:
+    driver: bridge
+
+volumes:
+  redis_data:
