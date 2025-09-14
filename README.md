@@ -29,24 +29,73 @@ When you're managing:
 
 ## Core Architecture
 
-Jubal is built around three concepts:
+### How Jubal Actually Works
 
-### 1. Universal JSON Schema
-All data flows through structured JSON objects with:
-- **Core fields** (name, type, status, next_step, due_date)
-- **Module-specific fields** (custom to each use case)
-- **Evolution tracking** (logs, timestamps, pattern learning)
+**The Orchestrator Pattern:**
+1. **You speak/type/upload** → Input arrives at Jubal
+2. **Jubal discovers available services** → Checks what tools are registered
+3. **Dynamic UI adapts** → Shows only relevant options based on your services
+4. **You trigger pipelines** → Chain services together for complex workflows
+5. **Results flow back** → Structured data ready for action
 
-### 2. Microservices Architecture
+### The Three Layers
+
+#### 1. Service Layer (Any Service, Anywhere)
+The actual services that do the work:
+- **Your Services**: Recall, Grok, custom tools you build
+- **External APIs**: OpenAI, Anthropic, Google, etc.
+- **Third-party Tools**: Any REST API, CLI tool, or library
+- **Legacy Systems**: Existing tools you want to integrate
+
+#### 2. Adapter Layer (The Magic)
+Adapters normalize ANY service to Jubal's standards:
 ```
-JUBAL (Core Orchestrator) - API Gateway
-  ↕ REST APIs
-├── Recall Service (Audio → Transcript) - Docker Container
-├── Grok Service (Text → Structured Data) - Docker Container
-└── [Your Custom Services] - Independent APIs
+[External Service] → [Adapter] → [Jubal Contract]
 ```
 
-Each service runs independently, communicates via APIs, and can be deployed/scaled separately.
+Each adapter:
+- Implements standard `/health`, `/capabilities`, `/process` endpoints
+- Translates between service's native API and JubalEnvelope format
+- Handles authentication (API keys, OAuth, etc.)
+- Adds features like caching, retries, rate limiting
+- Registers itself with Jubal Core
+- Can combine multiple services into one logical unit
+
+#### 3. Orchestration Layer (Jubal Core)
+The brain that ties everything together:
+- **Service Registry**: Discovers and tracks available adapters
+- **Pipeline Executor**: Chains adapters into workflows
+- **Data Store**: Persists results in SQLite/PostgreSQL
+- **API Gateway**: Single entry point for all operations
+
+#### 4. Interface Layer (Adaptive UI)
+The part you actually interact with:
+- **Auto-configures** based on registered services
+- **Generates pipelines** from available capabilities
+- **Provides multiple interfaces**:
+  - Web dashboard for visual pipeline building
+  - CLI for automation and scripting
+  - API for programmatic access
+  - Watch folders for automatic processing
+
+### Example Usage Flow
+
+**With just Recall + Grok installed:**
+```
+1. Drop audio file onto Jubal
+2. UI shows: [Audio] → [Recall] → [Grok] → [Save]
+3. Click "Run Pipeline"
+4. Get back: Structured tasks, events, ideas from your voice
+```
+
+**After adding OCR service:**
+```
+1. Drop screenshot onto Jubal
+2. UI now shows: [Image] → [OCR] → [Grok] → [Save]
+3. Screenshot becomes actionable ticket
+```
+
+The UI literally grows with your capabilities!
 
 ### 3. Prompt Rituals
 Consistent entry points that trigger structured workflows:
@@ -70,24 +119,90 @@ Voice Notes → [Recall] → Transcript → [Grok] → Idea JSONs → [Writing M
 Status Change → [Core] → Updated JSON → [Calendar Module] → Schedule Adjustment
 ```
 
+## How You'll Actually Use Jubal
+
+### Quick Start Experience
+
+**Day 1: Basic Setup**
+```bash
+# Start Jubal with just core
+docker-compose up jubal-core redis
+
+# Open browser to localhost:8000
+# See: "No services registered. Add your first service!"
+```
+
+**Day 2: Add Recall**
+```bash
+# Start Recall service (you already have this)
+docker-compose up recall
+
+# Refresh Jubal UI
+# See: "🎤 Audio Processing Available!"
+# Drag an audio file → Get transcript
+```
+
+**Day 3: Add Grok**
+```bash
+# Start Grok service
+docker-compose up grok
+
+# Refresh Jubal UI
+# See: "🧠 Smart Pipelines Available!"
+# Now dragging audio shows: Audio → Recall → Grok → Structured Data
+```
+
+**Day 7: Your Full Workflow**
+```bash
+# All services running
+# Drop files in ~/jubal/inbox/
+# Jubal auto-processes based on file type
+# Check ~/jubal/output/ for results
+```
+
+### Interface Options
+
+**For Quick Tasks:**
+- Drag file onto web dashboard
+- See pipeline preview
+- Click "Process"
+- Get results immediately
+
+**For Automation:**
+```bash
+jubal watch ~/Downloads --pattern "*.mp3" --pipeline audio-to-tasks
+jubal pipe meeting.mp3 --output tasks.json
+```
+
+**For Integration:**
+```python
+# Your scripts can call Jubal
+response = requests.post("http://localhost:8000/execute", json={
+    "pipeline": ["recall", "grok"],
+    "input": audio_data
+})
+```
+
 ## Getting Started
 
 1. **Clone and Setup**
    ```bash
    git clone arealicehole/jubal
    cd jubal
-   # Setup instructions TBD
+   cp core/.env.example core/.env
+   make install
    ```
 
-2. **Start with MVP**
-   - need input solution
-   - File-based JSON storage
-   - Basic sprint organization
+2. **Start Core Services**
+   ```bash
+   make up  # Starts Redis + Jubal Core
+   open http://localhost:8000
+   ```
 
-3. **Add Services as Needed**
-   - Deploy Recall service for transcription
-   - Deploy Grok service for NLP parsing
-   - Build custom services for your workflows
+3. **Add Your Services**
+   - Use existing Recall service for transcription
+   - Build Grok service for NLP parsing
+   - Create custom services for your workflows
 
 ## Portability
 

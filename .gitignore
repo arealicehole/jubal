@@ -70,3 +70,5 @@ htmlcov/
 
 # Node (for future dashboard)
 node_modules/
+.serena
+CLAUDE.MD
