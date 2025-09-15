@@ -1,0 +1,96 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: jubal-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15
+    container_name: jubal-postgres-db
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: jubal
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  # Jubal Core Orchestrator
+  jubal-core:
+    build: ./core
+    container_name: jubal-core
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_URL: redis://jubal-redis:6379/0
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/jubal
+      DEBUG: "true"
+    depends_on:
+      - redis
+      - postgres
+    networks:
+      - jubal-network
+    restart: unless-stopped
+    volumes:
+      - ./core:/app
+      - /app/__pycache__
+
+  # Recall Service - EXTERNAL (not included in Jubal)
+  # Either:
+  # 1. Run Recall separately: docker run -p 5000:5000 arealicehole/recall
+  # 2. Use pre-built image: image: arealicehole/recall:latest
+  # 3. For local dev, comment out and run Recall on host at localhost:5000
+
+  # Recall Adapter (Jubal-compliant wrapper)
+  recall-adapter:
+    build: ./adapters/recall-adapter
+    container_name: jubal-recall-adapter
+    ports:
+      - "8001:8001"
+    environment:
+      REDIS_URL: redis://jubal-redis:6379/0
+      RECALL_URL: ${RECALL_URL:-http://host.docker.internal:5000}  # Point to external Recall
+      JUBAL_CORE_URL: http://jubal-core:8000
+    depends_on:
+      - redis
+      - jubal-core
+    networks:
+      - jubal-network
+    restart: unless-stopped
+    volumes:
+      - ./adapters/recall-adapter:/app
+      - /app/__pycache__
+
+volumes:
+  redis-data:
+    driver: local
+  postgres-data:
+    driver: local
+
+networks:
+  jubal-network:
+    driver: bridge

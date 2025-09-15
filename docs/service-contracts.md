@@ -237,6 +237,114 @@ POST /register
 }
 ```
 
+## Service Registry (Redis)
+
+### Overview
+Jubal uses Redis as a centralized service registry for discovering and managing adapters.
+
+### Redis Connection
+```python
+# For services inside Docker network
+REDIS_URL = "redis://jubal-redis:6379/0"
+
+# For local development
+REDIS_URL = "redis://localhost:6379/0"
+```
+
+### Registration Pattern
+Services auto-register on startup and deregister on shutdown:
+
+```python
+import redis
+import json
+import httpx
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Connect to Redis
+    r = redis.Redis.from_url("redis://jubal-redis:6379/0", decode_responses=True)
+    
+    # Register on startup
+    service_info = {
+        "name": config.service_name,
+        "endpoint": f"http://{config.service_name}:{config.service_port}",
+        "version": "1.0.0",
+        "capabilities": await get_capabilities(),
+        "registered_at": datetime.now().isoformat(),
+        "health_check": f"http://{config.service_name}:{config.service_port}/health"
+    }
+    
+    # Store in Redis hash
+    r.hset("jubal:services", config.service_name, json.dumps(service_info))
+    
+    yield  # Application runs
+    
+    # Deregister on shutdown
+    r.hdel("jubal:services", config.service_name)
+
+app = FastAPI(lifespan=lifespan)
+```
+
+### Service Discovery
+Jubal Core discovers services by querying Redis:
+
+```python
+def discover_services():
+    r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    services = r.hgetall("jubal:services")
+    
+    active_services = []
+    for service_name, service_json in services.items():
+        service = json.loads(service_json)
+        
+        # Health check
+        try:
+            response = httpx.get(service["health_check"], timeout=2)
+            if response.status_code == 200:
+                active_services.append(service)
+        except:
+            # Service is down, remove from registry
+            r.hdel("jubal:services", service_name)
+    
+    return active_services
+```
+
+### Redis Data Structures
+
+#### Service Registry
+```
+Key: jubal:services (hash)
+Field: service_name
+Value: {
+    "name": "recall-adapter",
+    "endpoint": "http://recall-adapter:8001",
+    "version": "1.0.0",
+    "capabilities": [...],
+    "registered_at": "2025-01-01T00:00:00Z",
+    "health_check": "http://recall-adapter:8001/health"
+}
+```
+
+#### Pipeline State
+```
+Key: jubal:pipeline:{job_id} (hash)
+Fields:
+  - status: "pending|running|completed|failed"
+  - current_step: 2
+  - total_steps: 4
+  - results: [...]
+  - created_at: "2025-01-01T00:00:00Z"
+  - updated_at: "2025-01-01T00:00:00Z"
+```
+
+#### Response Cache
+```
+Key: jubal:cache:{service}:{request_hash} (string with TTL)
+Value: Cached response data
+TTL: 3600 seconds (configurable per service)
+```
+
 ## Implementation Requirements
 
 ### For Service Developers

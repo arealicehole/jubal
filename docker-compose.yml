@@ -1,68 +1,158 @@
 version: '3.8'
 
 services:
-  # Redis for service registry and caching
   redis:
     image: redis:7-alpine
+    container_name: jubal-redis
     ports:
       - "6379:6379"
     volumes:
-      - redis_data:/data
-    command: redis-server --appendonly yes
+      - redis-data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
     networks:
       - jubal-network
 
-  # Jubal Core - Orchestrator
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15
+    container_name: jubal-postgres-db
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: jubal
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  # Supabase Local Development (DISABLED - using simpler PostgreSQL)
+  supabase-db-disabled:
+    image: supabase/postgres:15.1.0.117
+    container_name: jubal-supabase-db
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_PASSWORD: your-super-secret-password
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+    volumes:
+      - supabase-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  supabase-api:
+    image: postgrest/postgrest:v11.2.2
+    container_name: jubal-supabase-api
+    depends_on:
+      - supabase-db
+    ports:
+      - "3000:3000"
+    environment:
+      PGRST_DB_URI: postgres://postgres:your-super-secret-password@supabase-db:5432/postgres
+      PGRST_DB_SCHEMAS: public,storage
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: your-super-secret-jwt-secret-with-at-least-32-characters-long
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  supabase-auth:
+    image: supabase/gotrue:v2.99.0
+    container_name: jubal-supabase-auth
+    depends_on:
+      - supabase-db
+    ports:
+      - "9999:9999"
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: http://localhost:9999
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://postgres:your-super-secret-password@supabase-db:5432/postgres?search_path=auth
+      GOTRUE_SITE_URL: http://localhost:3001
+      GOTRUE_URI_ALLOW_LIST: ""
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_SECRET: your-super-secret-jwt-secret-with-at-least-32-characters-long
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  supabase-storage:
+    image: supabase/storage-api:v0.43.11
+    container_name: jubal-supabase-storage
+    depends_on:
+      - supabase-db
+    ports:
+      - "5001:5000"
+    environment:
+      ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+      SERVICE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+      POSTGREST_URL: http://supabase-api:3000
+      DATABASE_URL: postgres://postgres:your-super-secret-password@supabase-db:5432/postgres
+      FILE_SIZE_LIMIT: 52428800
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      JWT_SECRET: your-super-secret-jwt-secret-with-at-least-32-characters-long
+    volumes:
+      - supabase-storage-data:/var/lib/storage
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  # Jubal Core Orchestrator
   jubal-core:
-    build:
-      context: ./core
-      dockerfile: Dockerfile
+    build: ./core
+    container_name: jubal-core
     ports:
       - "8000:8000"
     environment:
-      - REDIS_URL=redis://redis:6379/0
-      - DATABASE_URL=sqlite:///./data/jubal.db
-      - DEBUG=true
-    volumes:
-      - ./data:/app/data
+      REDIS_URL: redis://jubal-redis:6379/0
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/jubal
+      DEBUG: "true"
     depends_on:
       - redis
+      - postgres
     networks:
       - jubal-network
     restart: unless-stopped
+    volumes:
+      - ./core:/app
+      - /app/__pycache__
 
-  # Recall Service (when ready)
-  # recall:
-  #   build:
-  #     context: ../recall
-  #     dockerfile: Dockerfile
-  #   ports:
-  #     - "8001:8001"
-  #   environment:
-  #     - ASSEMBLYAI_KEY=${ASSEMBLYAI_KEY}
-  #     - JUBAL_CORE_URL=http://jubal-core:8000
-  #   networks:
-  #     - jubal-network
-  #   depends_on:
-  #     - jubal-core
-
-  # Grok Service (when ready)
-  # grok:
-  #   build:
-  #     context: ../grok
-  #     dockerfile: Dockerfile
-  #   ports:
-  #     - "8002:8002"
-  #   environment:
-  #     - JUBAL_CORE_URL=http://jubal-core:8000
-  #   networks:
-  #     - jubal-network
-  #   depends_on:
-  #     - jubal-core
+volumes:
+  redis-data:
+    driver: local
+  supabase-db-data:
+    driver: local
+  supabase-storage-data:
+    driver: local
 
 networks:
   jubal-network:
     driver: bridge
-
-volumes:
-  redis_data:

@@ -5,13 +5,13 @@ import json
 import uuid
 from typing import Dict, List, Optional, Any
 from datetime import datetime
-import aiosqlite
+import asyncpg
 import asyncio
 from pathlib import Path
 
 class DataStore:
     """
-    Simple storage layer - can be SQLite for MVP, PostgreSQL for production
+    Storage layer for Jubal Core using PostgreSQL
     """
     
     def __init__(self, database_url: str):

@@ -65,7 +65,7 @@ Each adapter:
 The brain that ties everything together:
 - **Service Registry**: Discovers and tracks available adapters
 - **Pipeline Executor**: Chains adapters into workflows
-- **Data Store**: Persists results in SQLite/PostgreSQL
+- **Data Store**: Persists results in PostgreSQL (Supabase)
 - **API Gateway**: Single entry point for all operations
 
 #### 4. Interface Layer (Adaptive UI)
@@ -120,6 +120,62 @@ Status Change → [Core] → Updated JSON → [Calendar Module] → Schedule Adj
 ```
 
 ## How You'll Actually Use Jubal
+
+## Quick Start
+
+### Prerequisites
+- Docker & Docker Compose
+- Python 3.11+
+- Git
+
+### 1. Clone and Setup
+```bash
+git clone https://github.com/arealicehole/jubal.git
+cd jubal
+
+# Start Redis (Service Registry)
+docker compose up -d redis
+
+# Start PostgreSQL (Database)
+docker compose -f docker-compose.supabase.yml up -d postgres
+
+# Verify services are running
+docker exec jubal-redis redis-cli ping  # Should return: PONG
+docker exec jubal-postgres psql -U postgres -c "SELECT 1"  # Should return: 1
+```
+
+### 2. Create Your First Adapter
+```bash
+# Use the adapter template
+cp -r adapters/template adapters/my-adapter
+cd adapters/my-adapter
+
+# Build and run
+docker build -t my-adapter .
+docker run -p 8003:8000 --network jubal_jubal-network my-adapter
+```
+
+### 3. Register with Jubal Core
+Your adapter auto-registers on startup. Verify:
+```bash
+docker exec jubal-redis redis-cli HGETALL jubal:services
+```
+
+### Connection Details
+
+#### Redis (Service Registry)
+- **Local development**: `redis://localhost:6379/0`
+- **Docker services**: `redis://jubal-redis:6379/0`
+- **Default port**: 6379
+- **Container name**: jubal-redis
+
+#### PostgreSQL (Database)
+- **Local development**: `postgresql://postgres:postgres@localhost:5432/jubal`
+- **Docker services**: `postgresql://postgres:postgres@jubal-postgres:5432/jubal`
+- **Default port**: 5432
+- **Container name**: jubal-postgres
+- **Database**: jubal
+- **Schema**: jubal
 
 ### Quick Start Experience
 

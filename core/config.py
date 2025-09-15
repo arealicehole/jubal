@@ -18,9 +18,9 @@ class Settings(BaseSettings):
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
     
-    # Database
-    DATABASE_URL: str = "sqlite:///./jubal.db"
-    # For PostgreSQL: "postgresql://user:password@localhost/jubal"
+    # Database (PostgreSQL)
+    DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/jubal"
+    # For Docker: "postgresql://postgres:postgres@jubal-postgres:5432/jubal"
     
     # Service URLs (defaults for local dev)
     RECALL_URL: str = "http://localhost:8001"

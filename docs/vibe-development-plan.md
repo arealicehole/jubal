@@ -2,17 +2,17 @@
 
 > A step-by-step plan for building Jubal using the LLM-powered vibe coding workflow
 
-## Phase 0: Environment Setup (Prerequisites)
+## Phase 0: Environment Setup (Prerequisites)✅ COMPLETED
 
-### Required Tools
+### Required Tools✅ COMPLETED
 - [ ] Claude Code installed with `--dangerously-skip-permissions`
 - [ ] Docker Desktop installed and running
 - [ ] Python 3.11+ installed
 - [ ] Git configured
 
-## Phase 1: Project Initialization & CLI Configuration
+## Phase 1: Project Initialization & CLI Configuration ✅ COMPLETED
 
-### 1.1 Create Project Directory
+### 1.1 Create Project Directory✅ COMPLETED
 ```bash
 mkdir jubal
 cd jubal
@@ -20,35 +20,69 @@ claude --dangerously-skip-permissions
 ```
 
 ### 1.2 Configure Core CLIs
-**Docker CLI Setup**
+**Docker CLI Setup**✅ COMPLETED
 - Prompt: *"Set up the Docker CLI so I can build and run containers directly from the terminal"*
 
-**GitHub CLI Setup**
+**GitHub CLI Setup**✅ COMPLETED
 - Prompt: *"Set up the GitHub CLI with OAuth authentication so I can manage repositories"*
 
 ### 1.3 Set Up Database
-**Redis Setup (for service registry)**
+**Redis Setup (for service registry)** ✅ COMPLETED
 - Prompt: *"Set up Redis using Docker for our service registry. Provide the connection string"*
+- Status: Redis running at `redis://localhost:6379` (local) and `redis://jubal-redis:6379` (Docker)
+- Container: jubal-redis with persistence and 256MB memory limit
 
-**SQLite/PostgreSQL Setup (for data storage)**
-- Prompt: *"Initialize SQLite for local development with a connection string I can use in the app"*
+**PostgreSQL/Supabase Setup (for data storage)** ✅ COMPLETED
+- Prompt: *"Set up PostgreSQL using Docker for Supabase. Create the schema and test the connection"*
+- Status: PostgreSQL running at `postgresql://postgres:postgres@localhost:5432/jubal`
+- Container: jubal-postgres with jubal database and schema created
+
+### 1.4 Configure Service Registry ✅ COMPLETED
+**Docker Compose Configuration**
+- Created `docker-compose.yml` with Redis service
+- Configured with persistence (AOF) and memory management
+- Health checks enabled
+
+**Redis Testing**
+- Created `test_redis.py` to verify connectivity
+- Tested service registry pattern with hash operations
+- Confirmed connection strings for different environments
 
 ## Phase 2: Application Scaffolding
 
-### 2.1 Scaffold Jubal Core (Backend)
+### 2.1 Scaffold Jubal Core (Backend) ✅ COMPLETED
 - Prompt: *"Create a basic FastAPI backend called 'Jubal Core' that acts as an orchestrator. Include:
   - Service discovery endpoints
   - Pipeline execution capability
   - A Dockerfile to containerize it
   - Port 8000 exposure"*
 
-### 2.2 Create Recall Adapter
+**Status**: Completed successfully
+- Created FastAPI backend with full orchestrator functionality
+- Implemented service discovery endpoints (/services, /register)
+- Added pipeline execution with job management
+- PostgreSQL storage layer with asyncpg
+- Redis service registry integration
+- Docker containerization with health checks
+- Running on port 8000
+- Clean docker-compose configuration (docker-compose-clean.yml)
+
+### 2.2 Create Recall Adapter ✅ COMPLETED
 - Prompt: *"Create a Recall adapter following the template in docs/service-contracts.md that:
   - Wraps the existing Recall service API
   - Implements /health, /capabilities, and /process endpoints
   - Translates between Recall's API and JubalEnvelope format
   - Handles Recall authentication/configuration
   - Runs on port 8001"*
+
+**Status**: Completed successfully
+- Created adapter in `adapters/recall-adapter/`
+- Wraps existing Recall service from github.com/arealicehole/recall
+- Implements all required Jubal contract endpoints
+- Handles audio transcription with AssemblyAI/Whisper backends
+- Supports base64 and URL audio input
+- Auto-registers with Redis service registry
+- Configured in docker-compose-clean.yml
 
 ### 2.3 Create Grok Adapter
 - Prompt: *"Create a Grok adapter that:
@@ -115,7 +149,7 @@ claude --dangerously-skip-permissions
 **Define Feature**: Store processed data
 
 **Build Feature**
-- Prompt: *"Add SQLite storage to Jubal Core:
+- Prompt: *"Add PostgreSQL/Supabase storage to Jubal Core:
   - Create /data endpoint for CRUD operations
   - Store pipeline results automatically
   - Add query capabilities"*
@@ -247,7 +281,7 @@ claude --dangerously-skip-permissions
 - Prompt: *"Implement structured JSON logging and distributed tracing with OpenTelemetry"*
 
 ### 9.3 Backup & Recovery
-- Prompt: *"Create backup strategy for Redis and SQLite data with restore procedures"*
+- Prompt: *"Create backup strategy for Redis and PostgreSQL data with restore procedures"*
 
 ## Phase 10: Documentation & Onboarding
 

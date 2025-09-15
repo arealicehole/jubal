@@ -14,7 +14,7 @@ import logging
 from config import settings
 from models import ProcessRequest, ServiceRegistration, PipelineDefinition
 from services import ServiceRegistry, PipelineExecutor
-from storage import DataStore
+from storage_pg import DataStore
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
