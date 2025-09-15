@@ -1,0 +1,140 @@
+# Docker Compose for Jubal + Recall Integration
+# Based on Recall team's deployment recommendations
+
+version: '3.8'
+
+services:
+  # Core Infrastructure
+  redis:
+    image: redis:7-alpine
+    container_name: jubal-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  postgres:
+    image: postgres:15
+    container_name: jubal-postgres-db
+    environment:
+      POSTGRES_DB: jubal
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8"
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - jubal-network
+
+  # Jubal Core Orchestrator
+  jubal-core:
+    build: ./core
+    container_name: jubal-core
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_URL: redis://jubal-redis:6379/0
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/jubal
+      DEBUG: "true"
+    depends_on:
+      - redis
+      - postgres
+    networks:
+      - jubal-network
+    restart: unless-stopped
+    volumes:
+      - ./core:/app
+      - /app/__pycache__
+
+  # Recall Service - Dual Backend Configuration (as recommended by team)
+  recall:
+    build: 
+      context: ${RECALL_PATH:-./recall}  # Path to your Recall repository
+      dockerfile: Dockerfile
+    container_name: jubal-recall
+    ports:
+      - "5000:5000"
+    environment:
+      # Dual backend setup - both AssemblyAI and Whisper available
+      TRANSCRIBER_BACKEND: ${RECALL_BACKEND:-assemblyai}  # Default to AssemblyAI
+      ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY:-}
+      WHISPER_API_URL: ${WHISPER_API_URL:-http://host.docker.internal:8771}
+      WHISPER_MODEL: ${WHISPER_MODEL:-tiny}
+      ENABLE_DIARIZATION: ${ENABLE_DIARIZATION:-true}
+      OUTPUT_DIRECTORY: transcripts
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - recall-uploads:/app/uploads
+      - recall-transcripts:/app/transcripts
+    networks:
+      - jubal-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Recall Adapter (Jubal-compliant wrapper)
+  recall-adapter:
+    build: ./adapters/recall-adapter
+    container_name: jubal-recall-adapter
+    ports:
+      - "8001:8001"
+    environment:
+      REDIS_URL: redis://jubal-redis:6379/0
+      RECALL_URL: http://recall:5000
+      JUBAL_CORE_URL: http://jubal-core:8000
+    depends_on:
+      - redis
+      - recall
+      - jubal-core
+    networks:
+      - jubal-network
+    restart: unless-stopped
+    volumes:
+      - ./adapters/recall-adapter:/app
+      - /app/__pycache__
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Optional: Local Whisper Server (if you want local processing)
+  # Uncomment if you have a Whisper server setup
+  # whisper-server:
+  #   image: your-whisper-image:latest
+  #   container_name: jubal-whisper
+  #   ports:
+  #     - "8771:8771"
+  #   environment:
+  #     MODEL_SIZE: ${WHISPER_MODEL:-tiny}
+  #   volumes:
+  #     - whisper-models:/app/models
+  #   networks:
+  #     - jubal-network
+  #   restart: unless-stopped
+
+volumes:
+  redis-data:
+    driver: local
+  postgres-data:
+    driver: local
+  recall-uploads:
+    driver: local
+  recall-transcripts:
+    driver: local
+  # whisper-models:
+  #   driver: local
+
+networks:
+  jubal-network:
+    driver: bridge

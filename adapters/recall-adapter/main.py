@@ -2,6 +2,7 @@
 """
 Recall Adapter for Jubal
 Wraps the existing Recall service to conform to Jubal service contracts
+Updated to match Recall team's API specification
 """
 
 from fastapi import FastAPI, HTTPException
@@ -15,7 +16,6 @@ import json
 import base64
 import logging
 import os
-import tempfile
 import asyncio
 
 logging.basicConfig(level=logging.INFO)
@@ -27,7 +27,7 @@ class ServiceConfig(BaseModel):
     service_port: int = 8001
     jubal_core_url: str = os.getenv("JUBAL_CORE_URL", "http://jubal-core:8000")
     redis_url: str = os.getenv("REDIS_URL", "redis://jubal-redis:6379/0")
-    recall_url: str = os.getenv("RECALL_URL", "http://recall:5000")
+    recall_url: str = os.getenv("RECALL_URL", "http://host.docker.internal:5000")
     log_level: str = "INFO"
     health_check_interval_ms: int = 5000
     
@@ -45,7 +45,7 @@ class JubalEnvelope(BaseModel):
     
     data: Dict[str, Any] = Field(..., description="type, content, encoding")
     metadata: Dict[str, Any] = Field(default_factory=dict)
-    trace: Dict[str, List[str]] = Field(default_factory=lambda: {
+    trace: Dict[str, Any] = Field(default_factory=lambda: {
         "origin": "",
         "path": [],
         "transformations": []
@@ -64,25 +64,33 @@ class ProcessResponse(BaseModel):
     metrics: Optional[Dict[str, Any]] = None
     errors: List[str] = Field(default_factory=list)
 
-# Recall Service Client
+# Recall Service Client - Updated to match team's API
 class RecallServiceClient:
-    """Client for interacting with the actual Recall service"""
+    """Client for interacting with the actual Recall service per team's API spec"""
     
     def __init__(self, base_url: str):
         self.base_url = base_url
         self.client = httpx.AsyncClient(timeout=300.0)  # 5 min timeout for long transcriptions
     
-    async def health_check(self) -> bool:
-        """Check if Recall service is healthy"""
+    async def health_check(self) -> Dict[str, Any]:
+        """Check Recall service health using /api/status endpoint"""
         try:
             response = await self.client.get(f"{self.base_url}/api/status")
-            return response.status_code == 200
+            if response.status_code == 200:
+                status_data = response.json()
+                return {
+                    "healthy": True,
+                    "status": status_data.get("status", "unknown"),
+                    "backend": status_data.get("backend", {}),
+                    "api_key_configured": status_data.get("api_key_configured", False)
+                }
+            return {"healthy": False, "error": f"HTTP {response.status_code}"}
         except Exception as e:
             logger.error(f"Recall health check failed: {e}")
-            return False
+            return {"healthy": False, "error": str(e)}
     
     async def get_backend_info(self) -> Dict[str, Any]:
-        """Get Recall backend information"""
+        """Get Recall backend information using /api/backend endpoint"""
         try:
             response = await self.client.get(f"{self.base_url}/api/backend")
             if response.status_code == 200:
@@ -93,27 +101,21 @@ class RecallServiceClient:
     
     async def transcribe_audio(self, audio_data: bytes, filename: str = "audio.mp3", 
                               options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Submit audio to Recall for transcription"""
+        """Submit audio to Recall for transcription using team's API spec"""
         try:
-            # Upload file to Recall
+            # Prepare files for upload
             files = {
-                'files': (filename, audio_data, 'audio/mpeg')
+                'files': (filename, audio_data, self._get_mime_type(filename))
             }
             
-            # Prepare form data
+            # Prepare form data with options
             form_data = {
-                'output_directory': 'transcripts',
-                'same_as_input': 'false'
+                'output_directory': options.get('output_directory', 'transcripts') if options else 'transcripts',
+                'same_as_input': str(options.get('same_as_input', False)).lower() if options else 'false'
             }
-            
-            # Add any options from the request
-            if options:
-                if options.get('output_directory'):
-                    form_data['output_directory'] = options['output_directory']
-                if options.get('same_as_input'):
-                    form_data['same_as_input'] = str(options['same_as_input']).lower()
             
             # Submit transcription job
+            logger.info(f"Submitting transcription job to {self.base_url}/api/upload")
             response = await self.client.post(
                 f"{self.base_url}/api/upload",
                 files=files,
@@ -121,50 +123,62 @@ class RecallServiceClient:
             )
             
             if response.status_code != 200:
-                raise Exception(f"Upload failed: {response.text}")
+                error_data = response.json() if response.headers.get('content-type', '').startswith('application/json') else {"error": response.text}
+                raise Exception(f"Upload failed: {error_data.get('error', response.text)}")
             
             job_data = response.json()
-            job_id = job_data['job_id']
+            recall_job_id = job_data['job_id']
+            logger.info(f"Recall job submitted: {recall_job_id}")
             
-            # Poll for completion
+            # Poll for completion using team's polling pattern
             max_attempts = 60  # 5 minutes with 5 second intervals
             for attempt in range(max_attempts):
-                await asyncio.sleep(5)  # Poll every 5 seconds
+                await asyncio.sleep(5)  # Poll every 5 seconds as recommended
                 
-                status_response = await self.client.get(f"{self.base_url}/api/job/{job_id}")
+                logger.info(f"Polling attempt {attempt + 1}/{max_attempts} for job {recall_job_id}")
+                status_response = await self.client.get(f"{self.base_url}/api/job/{recall_job_id}")
+                
                 if status_response.status_code != 200:
+                    logger.warning(f"Status check failed: HTTP {status_response.status_code}")
                     continue
                 
                 job_status = status_response.json()
+                logger.info(f"Job status: {job_status.get('status')} - Progress: {job_status.get('progress', 0)}%")
                 
                 if job_status['status'] == 'completed':
-                    # Extract transcript from results
+                    # Extract transcripts from results array
                     results = job_status.get('results', [])
-                    if results and results[0]['status'] == 'completed':
-                        transcript = results[0].get('transcript', '')
-                        # If transcript is truncated, we'd need to fetch the full file
-                        # For now, return what we have
-                        return {
-                            'success': True,
-                            'transcript': transcript,
-                            'job_id': job_id,
-                            'duration_ms': job_status.get('duration_ms', 0),
-                            'backend': job_status.get('backend', 'unknown')
-                        }
+                    transcripts = []
+                    
+                    for result in results:
+                        if result['status'] == 'completed':
+                            transcripts.append(result.get('transcript', ''))
+                    
+                    # Combine all transcripts
+                    full_transcript = '\n\n'.join(transcripts) if transcripts else ''
+                    
+                    return {
+                        'success': True,
+                        'transcript': full_transcript,
+                        'recall_job_id': recall_job_id,
+                        'duration_ms': self._calculate_duration(job_status),
+                        'results': results,
+                        'files_processed': len(results)
+                    }
                 
                 elif job_status['status'] == 'failed':
                     error_msg = job_status.get('error', 'Transcription failed')
                     return {
                         'success': False,
                         'error': error_msg,
-                        'job_id': job_id
+                        'recall_job_id': recall_job_id
                     }
             
             # Timeout
             return {
                 'success': False,
-                'error': 'Transcription timeout',
-                'job_id': job_id
+                'error': 'Transcription timeout after 5 minutes',
+                'recall_job_id': recall_job_id
             }
             
         except Exception as e:
@@ -173,6 +187,35 @@ class RecallServiceClient:
                 'success': False,
                 'error': str(e)
             }
+    
+    def _get_mime_type(self, filename: str) -> str:
+        """Get MIME type from filename extension"""
+        ext = filename.lower().split('.')[-1] if '.' in filename else 'mp3'
+        mime_types = {
+            'mp3': 'audio/mpeg',
+            'wav': 'audio/wav',
+            'm4a': 'audio/mp4',
+            'ogg': 'audio/ogg',
+            'flac': 'audio/flac',
+            'aac': 'audio/aac',
+            'wma': 'audio/x-ms-wma',
+            'amr': 'audio/amr'
+        }
+        return mime_types.get(ext, 'audio/mpeg')
+    
+    def _calculate_duration(self, job_status: Dict[str, Any]) -> int:
+        """Calculate processing duration from job status"""
+        start_time = job_status.get('start_time')
+        end_time = job_status.get('end_time')
+        
+        if start_time and end_time:
+            try:
+                start = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
+                end = datetime.fromisoformat(end_time.replace('Z', '+00:00'))
+                return int((end - start).total_seconds() * 1000)
+            except:
+                pass
+        return 0
     
     async def close(self):
         """Close the HTTP client"""
@@ -193,11 +236,13 @@ async def lifespan(app: FastAPI):
         caps = await capabilities()
         
         service_info = {
+            "service": config.service_name,
             "name": config.service_name,
             "endpoint": f"http://{config.service_name}:{config.service_port}",
             "version": "1.0.0",
             "capabilities": caps,
             "registered_at": datetime.now().isoformat(),
+            "last_seen": datetime.now().isoformat(),
             "health_check": f"http://{config.service_name}:{config.service_port}/health"
         }
         
@@ -226,6 +271,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Recall Adapter for Jubal",
     version="1.0.0",
+    description="Adapter for Recall audio transcription service",
     lifespan=lifespan
 )
 
@@ -233,10 +279,10 @@ app = FastAPI(
 
 @app.get("/health")
 async def health():
-    """Health check endpoint"""
-    recall_healthy = await recall_client.health_check()
+    """Health check endpoint - checks both adapter and Recall service"""
+    recall_health = await recall_client.health_check()
     
-    if recall_healthy:
+    if recall_health.get("healthy", False):
         status = "healthy"
     else:
         status = "degraded"
@@ -246,12 +292,13 @@ async def health():
         "service": config.service_name,
         "version": "1.0.0",
         "timestamp": datetime.now().isoformat(),
-        "recall_service": "healthy" if recall_healthy else "unhealthy"
+        "recall_service": recall_health,
+        "recall_url": config.recall_url
     }
 
 @app.get("/capabilities")
 async def capabilities():
-    """Declare service capabilities"""
+    """Declare service capabilities based on Recall's API"""
     # Get backend info from Recall
     backend_info = await recall_client.get_backend_info()
     
@@ -259,17 +306,19 @@ async def capabilities():
         "service": "recall-adapter",
         "version": "1.0.0",
         "accepts": [
-            "audio/mp3", "audio/wav", "audio/m4a", 
-            "audio/ogg", "audio/flac", "audio/aac",
-            "audio/wma", "audio/amr"
+            "audio/mp3", "audio/mpeg", "audio/wav", "audio/x-wav",
+            "audio/m4a", "audio/mp4", "audio/ogg", "audio/flac", 
+            "audio/aac", "audio/x-ms-wma", "audio/amr"
         ],
         "provides": ["text/plain", "application/json"],
-        "operations": ["transcribe", "identify-speakers"],
+        "operations": ["transcribe"],
         "wrapped_service": {
-            "name": "Recall",
+            "name": "Recall Audio Transcription Service",
             "url": config.recall_url,
-            "backend": backend_info.get('current_backend', 'unknown'),
-            "available_backends": backend_info.get('available_backends', [])
+            "current_backend": backend_info.get('current_backend', 'unknown'),
+            "available_backends": backend_info.get('available_backends', []),
+            "supports_diarization": True,
+            "supports_multiple_files": True
         },
         "schema": {
             "input": {
@@ -286,13 +335,19 @@ async def capabilities():
                 "properties": {
                     "type": {"type": "string", "enum": ["text/plain", "application/json"]},
                     "data": {
-                        "type": "object",
-                        "properties": {
-                            "transcript": {"type": "string"},
-                            "confidence": {"type": "number"},
-                            "duration_seconds": {"type": "number"},
-                            "speakers": {"type": "array"}
-                        }
+                        "oneOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "transcript": {"type": "string"},
+                                    "confidence": {"type": "number"},
+                                    "duration_seconds": {"type": "number"},
+                                    "files_processed": {"type": "integer"},
+                                    "backend": {"type": "string"}
+                                }
+                            }
+                        ]
                     }
                 }
             }
@@ -304,11 +359,11 @@ async def process(request: ProcessRequest) -> ProcessResponse:
     """Process audio through Recall service"""
     try:
         # Validate operation
-        if request.operation not in ["transcribe", "identify-speakers"]:
+        if request.operation not in ["transcribe"]:
             return ProcessResponse(
                 job_id=request.job_id,
                 status="failed",
-                errors=[f"Unsupported operation: {request.operation}"]
+                errors=[f"Unsupported operation: {request.operation}. Only 'transcribe' is supported."]
             )
         
         # Extract input data
@@ -351,29 +406,26 @@ async def process(request: ProcessRequest) -> ProcessResponse:
         
         # Determine filename from MIME type
         mime_to_ext = {
-            "audio/mp3": "mp3",
-            "audio/mpeg": "mp3",
-            "audio/wav": "wav",
-            "audio/x-wav": "wav",
-            "audio/m4a": "m4a",
-            "audio/mp4": "m4a",
-            "audio/ogg": "ogg",
-            "audio/flac": "flac",
-            "audio/aac": "aac",
-            "audio/wma": "wma",
-            "audio/amr": "amr"
+            "audio/mp3": "mp3", "audio/mpeg": "mp3",
+            "audio/wav": "wav", "audio/x-wav": "wav",
+            "audio/m4a": "m4a", "audio/mp4": "m4a",
+            "audio/ogg": "ogg", "audio/flac": "flac",
+            "audio/aac": "aac", "audio/x-ms-wma": "wma", "audio/amr": "amr"
         }
         
         ext = mime_to_ext.get(input_type, "mp3")
         filename = f"audio_{request.job_id}.{ext}"
         
         # Call Recall service
+        logger.info(f"Processing transcription request {request.job_id}")
         start_time = datetime.now()
+        
         result = await recall_client.transcribe_audio(
             audio_data, 
             filename,
             request.options
         )
+        
         duration_ms = int((datetime.now() - start_time).total_seconds() * 1000)
         
         if not result.get('success', False):
@@ -389,14 +441,12 @@ async def process(request: ProcessRequest) -> ProcessResponse:
         if output_type == "application/json":
             output_data = {
                 "transcript": result.get('transcript', ''),
-                "confidence": 0.95,  # Recall doesn't provide confidence scores
+                "confidence": 0.95,  # Recall doesn't provide confidence scores directly
                 "duration_seconds": result.get('duration_ms', 0) / 1000,
-                "backend": result.get('backend', 'unknown')
+                "files_processed": result.get('files_processed', 1),
+                "backend": "recall_service",
+                "recall_job_id": result.get('recall_job_id')
             }
-            
-            # Add speaker info if diarization was requested
-            if request.operation == "identify-speakers":
-                output_data["speakers"] = []  # Recall doesn't provide speaker diarization yet
         else:
             # Plain text output
             output_data = result.get('transcript', '')
@@ -410,8 +460,9 @@ async def process(request: ProcessRequest) -> ProcessResponse:
             },
             metrics={
                 "duration_ms": duration_ms,
-                "recall_job_id": result.get('job_id'),
-                "backend": result.get('backend', 'unknown')
+                "recall_job_id": result.get('recall_job_id'),
+                "files_processed": result.get('files_processed', 1),
+                "recall_duration_ms": result.get('duration_ms', 0)
             }
         )
         
@@ -500,11 +551,25 @@ async def root():
         "status": "running",
         "endpoints": [
             "/health",
-            "/capabilities",
+            "/capabilities", 
             "/process",
             "/process/envelope"
-        ]
+        ],
+        "recall_url": config.recall_url
     }
+
+@app.get("/recall/status")
+async def recall_status():
+    """Proxy to Recall's status endpoint for debugging"""
+    try:
+        health = await recall_client.health_check()
+        backend = await recall_client.get_backend_info()
+        return {
+            "health": health,
+            "backend": backend
+        }
+    except Exception as e:
+        return {"error": str(e)}
 
 if __name__ == "__main__":
     import uvicorn
